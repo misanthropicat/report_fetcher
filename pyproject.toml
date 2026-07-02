@@ -1,0 +1,8 @@
+[project]
+name = "report-fetcher"
+version = "0.1.0"
+requires-python = ">=3.14"
+dependencies = [
+    "requests",
+    "weasyprint>=69.0",
+]
