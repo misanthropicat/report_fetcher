@@ -1,13 +1,18 @@
 import argparse
-import logging
 from pathlib import Path
 
 import requests
 from weasyprint import HTML
 
+from logger import configure_logger
+
+# These global variables ideally should be part of environment variables
+# In this implementation I didn't pursue this in order to save time
 BASEURL = "https://www.sec.gov"
 API_BASEURL = "https://data.sec.gov"
-logger = logging.getLogger()
+LOG_LEVEL = 20
+
+logger = configure_logger(LOG_LEVEL)
 
 
 def exception_handler(func):
@@ -28,9 +33,9 @@ class NotFoundError(Exception):
 
 class ReportFetcher:
     def __init__(self) -> None:
-        self.api_session, self.session = self.get_sessions()
+        self.api_session, self.session = self._get_sessions()
 
-    def get_sessions(self) -> tuple[requests.Session, requests.Session]:
+    def _get_sessions(self) -> tuple[requests.Session, requests.Session]:
         common_headers = {
             "User-Agent": "example@example.com",
             "Accept-Encoding": "gzip, deflate",
@@ -43,18 +48,26 @@ class ReportFetcher:
         session.headers.update({"Host": "www.sec.gov"})
         return api_session, session
 
-    def get_submissions(self, cik: str) -> dict:
+    def _get_submissions(self, cik: str) -> dict:
         response = self.api_session.get(f"{API_BASEURL}/submissions/CIK{cik}.json")
         if not response.ok:
             raise NotFoundError(f"Submissions for CIK{cik} not found")
 
         return response.json()
 
+    def html_to_pdf(
+        self, html_raw_data: bytes, output_path: Path, output_file_name: str
+    ) -> None:
+        """Save HTML raw content to pdf file located in a provided path."""
+        report_pdf = output_path / f"{output_file_name}.pdf"
+        HTML(string=html_raw_data).write_pdf(report_pdf)
+        logger.info(f"{report_pdf} is downloaded.")
+
     @exception_handler
-    def find_latest_10_k_raw(self, cik: str) -> tuple[str, bytes]:
-        json_content = self.get_submissions(cik)
-        raw_company_name = json_content["name"]
-        company_name = raw_company_name.replace(".", "").replace(",", "")
+    def download_latest_10_k(self, cik: str, output_path: Path) -> None:
+        """Look for the latest 10-K report for provided CIK and save it as pdf file in a provided path."""
+        json_content = self._get_submissions(cik)
+        company_name = json_content["name"].replace(".", "").replace(",", "")
         recent_filings = json_content["filings"]["recent"]
         latest_10_k_index = next(
             recent_filings["form"].index(x)
@@ -69,12 +82,10 @@ class ReportFetcher:
         if not response.ok:
             raise NotFoundError(f"10-K report for CIK{cik} not found")
 
-        return company_name, response.content
-
-    def html_to_pdf(
-        self, html_raw_data: bytes, output_path: Path, output_file_name: str
-    ) -> None:
-        HTML(string=html_raw_data).write_pdf(output_path / f"{output_file_name}.pdf")
+        logger.info(
+            f"{company_name}: 10-K report is found. Start downloading to {output_path}"
+        )
+        self.html_to_pdf(response.content, output_path, company_name)
 
 
 def get_cli_parser() -> argparse.ArgumentParser:
@@ -97,7 +108,4 @@ if __name__ == "__main__":
     fetcher = ReportFetcher()
     with open(args.cik_file, "r") as cik_file:
         ciks = cik_file.read().splitlines()
-    for cik in ciks:
-        padded_cik = cik.rjust(10, "0")
-        company_name, latest_10_k_content = fetcher.find_latest_10_k_raw(padded_cik)
-        fetcher.html_to_pdf(latest_10_k_content, output_path, company_name)
+    [fetcher.download_latest_10_k(cik.rjust(10, "0"), output_path) for cik in ciks]
